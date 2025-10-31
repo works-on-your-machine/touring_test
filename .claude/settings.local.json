@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(tree:*)",
+      "Bash(cat:*)",
+      "Bash(TOURING_TEST_DEBUG=true bundle exec cucumber:*)",
+      "Bash(bundle exec rake:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
