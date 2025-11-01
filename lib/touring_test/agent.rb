@@ -33,43 +33,61 @@ module TouringTest
         step_count += 1
         puts "[Debug] === API Request Loop Iteration #{step_count}/#{@max_steps} ===" if debug?
 
-        response = make_api_request(@conversation_history)
-        model_turn = response.dig("candidates", 0, "content")
-        @conversation_history << model_turn
+        response = nil
+        begin
+          response = make_api_request(@conversation_history)
+          model_turn = response.dig("candidates", 0, "content")
+          
+          if model_turn.nil?
+            raise "Model response is nil or missing content"
+          end
+          
+          @conversation_history << model_turn
 
-        parts = model_turn["parts"]
-        function_calls = parts.select { |part| part["functionCall"] }
+          parts = model_turn["parts"] || []
+          function_calls = parts.select { |part| part["functionCall"] }
 
-        puts "[Debug] Found #{function_calls.size} function calls in response" if debug?
-        break if function_calls.empty?
+          puts "[Debug] Found #{function_calls.size} function calls in response" if debug?
+          break if function_calls.empty?
 
-        function_responses = []
-        function_calls.each_with_index do |part, idx|
-          function_call = part["functionCall"]
-          next if function_call.nil?
+          function_responses = []
+          function_calls.each_with_index do |part, idx|
+            begin
+              function_call = part["functionCall"]
+              next if function_call.nil?
 
-          puts "[Debug] Processing function call #{idx + 1}/#{function_calls.size}: #{function_call['name']}" if debug?
-          driver.execute_action(function_call)
-          screenshot_path, url = driver.capture_screenshot_and_url
-          puts "[Debug] Screenshot saved to: #{screenshot_path}" if debug?
+              puts "[Debug] Processing function call #{idx + 1}/#{function_calls.size}: #{function_call['name']}" if debug?
+              driver.execute_action(function_call)
+              screenshot_path, url = driver.capture_screenshot_and_url
+              puts "[Debug] Screenshot saved to: #{screenshot_path}" if debug?
 
-          # Each function response includes its own screenshot
-          function_responses << {
-            "functionResponse" => {
-              "name" => function_call["name"],
-              "response" => { "url" => url }
-            }
-          }
-          function_responses << {
-            "inline_data" => {
-              "mime_type" => "image/png",
-              "data" => encode_image(screenshot_path)
-            }
-          }
+              # Each function response includes its own screenshot
+              function_responses << {
+                "functionResponse" => {
+                  "name" => function_call["name"],
+                  "response" => { "url" => url }
+                }
+              }
+              function_responses << {
+                "inline_data" => {
+                  "mime_type" => "image/png",
+                  "data" => encode_image(screenshot_path)
+                }
+              }
+            rescue => e
+              # Wrap error with context, preserving original exception
+              wrapped_error = RuntimeError.new("Error executing function call #{idx + 1}: #{e.message}")
+              wrapped_error.set_backtrace(e.backtrace)
+              raise wrapped_error
+            end
+          end
+
+          user_turn = { "role" => "user", "parts" => function_responses }
+          @conversation_history << user_turn
+        rescue => e
+          handle_loop_error(response, step_count, "Error in loop iteration: #{e.message}", e)
+          raise
         end
-
-        user_turn = { "role" => "user", "parts" => function_responses }
-        @conversation_history << user_turn
       end
     end
 
@@ -150,6 +168,28 @@ module TouringTest
           puts "[Model] #{part['text']}"
         end
       end
+    end
+
+    def handle_loop_error(response, step_count, error_message, exception = nil)
+      puts "\n[ERROR] ========== Error in loop iteration #{step_count} =========="
+      puts "[ERROR] #{error_message}"
+      puts "[ERROR] Backtrace:" if exception
+      if exception
+        puts exception.backtrace.first(5).map { |line| "[ERROR]   #{line}" }.join("\n")
+      end
+      
+      puts "\n[ERROR] Full model response:"
+      puts JSON.pretty_generate(response) if response
+      
+      begin
+        screenshot_path, url = driver.capture_screenshot_and_url
+        puts "\n[ERROR] Screenshot captured at: #{screenshot_path}"
+        puts "[ERROR] URL: #{url}"
+      rescue => screenshot_error
+        puts "\n[ERROR] Failed to capture screenshot: #{screenshot_error.message}"
+      end
+      
+      puts "[ERROR] ================================================\n"
     end
   end
 end
